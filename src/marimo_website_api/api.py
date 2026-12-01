@@ -63,8 +63,8 @@ class CellOutput(Protocol):
     """Assets that textual formats refer to, by key.
 
     A format such as `text/html` refers to an asset as the URL
-    `marimo-asset:<key>`; `output_html` replaces it with the asset's URL in
-    the store. A format whose whole data is an asset (an `image/png` output)
+    `./@file/<key>`, as marimo's virtual files are; `output_html` replaces
+    it with the asset's URL in the store. A format whose whole data is an asset (an `image/png` output)
     holds the asset itself instead.
     """
 
@@ -183,12 +183,20 @@ class FigureSize(Protocol):
     """The height, or `None` to let the figure choose."""
 
 
-def run(notebook: Path, policy: CapturePolicy | None = None) -> NotebookSnapshot:
+def run(
+    notebook: Path,
+    policy: CapturePolicy | None = None,
+    args: Sequence[str] = (),
+) -> NotebookSnapshot:
     """Run `notebook` and capture what `policy` asks for.
 
     Without a policy, every output is kept in the format marimo displays,
     with no saved values. Values are read while the kernel is alive, so this
     is the only place extra formats and sizes can come from.
+
+    `args` are the notebook's command-line arguments, read with
+    `mo.cli_args()`. A notebook can use one to behave differently when run
+    for a page, for example to run without waiting for a `mo.ui.run_button`.
     """
 
 
@@ -197,7 +205,14 @@ def load(notebook: Path) -> NotebookSnapshot:
 
 
 def save(snapshot: NotebookSnapshot, notebook: Path) -> None:
-    """Save `snapshot` where `load(notebook)` will find it."""
+    """Save `snapshot` where `load(notebook)` will find it.
+
+    The snapshot is stored in formats marimo already has, so that other
+    tools can write one, for example from a session running on a remote
+    server: `session.json` in marimo's session schema, `models.json` with
+    marimo's widget model `open` messages, and `files/` holding what
+    outputs and widgets refer to as `./@file/<name>`.
+    """
 
 
 def widget_models_used_by(

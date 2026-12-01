@@ -1,10 +1,14 @@
 """`marimo_website_api.api` on top of released marimo.
 
-`run` exports the notebook with `marimo export html`, whose page embeds the
-notebook, the session (outputs, console), every virtual file as a `data:`
-URL, and the widget models. The page is parsed, its `data:` URLs become
-assets named by content hash, and `save` writes the lot next to the
-notebook. `load` reads it back without running anything.
+A snapshot is stored in marimo's own formats, in `export_dir(notebook)`:
+`session.json` (marimo's session schema), `models.json` (marimo's widget
+model `open` messages) and `files/`, which outputs and widgets refer to as
+`./@file/<name>`. Files are named by content hash.
+
+`run` gets the same data from `marimo export html`, whose page embeds the
+session, the widget models and every file as a `data:` URL. A snapshot can
+also come from elsewhere, such as a session running on a remote server,
+as long as it is written in this layout.
 
 Not available from released marimo: `CapturePolicy` (extra formats, sizes,
 values need code in the kernel) and `custom_renderers`.
@@ -24,7 +28,7 @@ import sys
 import tarfile
 import tempfile
 import urllib.request
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from pathlib import Path
@@ -41,9 +45,8 @@ from marimo_website_api.api import (
     OutputData,
 )
 
-ASSET_SCHEME = "marimo-asset:"
-SNAPSHOT_DIR = Path("__marimo__") / "website"
-FORMAT_VERSION = 1
+FILE_PREFIX = "./@file/"
+ERROR_MIMETYPE = "application/vnd.marimo+error"
 
 BUNDLE_URL: URL | None = None
 """The elements bundle release this version downloads, as a `.tar.gz`."""
@@ -57,6 +60,7 @@ _KERNEL_TAGS = re.compile(
 _DATA_URL = re.compile(
     r"data:([\w.+-]+/[\w.+-]+)(?:;[\w=.-]+)*;base64,([A-Za-z0-9+/=]+)"
 )
+_FILE_REF = re.compile(r"\./@file/([A-Za-z0-9_.\-]+)")
 _OBJECT_ID = re.compile(r"object-id=(?:\"|&quot;|')([^\"&']+)")
 _WIDGET_REF = re.compile(r"^(?:anywidget:|IPY_MODEL_)(.+)$")
 
@@ -157,7 +161,11 @@ class Snapshot:
         ]
 
 
-def run(notebook: Path, policy: CapturePolicy | None = None) -> Snapshot:
+def run(
+    notebook: Path,
+    policy: CapturePolicy | None = None,
+    args: Sequence[str] = (),
+) -> Snapshot:
     if policy is not None:
         raise NotImplementedError("released marimo cannot apply a capture policy")
     with tempfile.TemporaryDirectory() as tmp:
@@ -173,96 +181,125 @@ def run(notebook: Path, policy: CapturePolicy | None = None) -> Snapshot:
                 str(notebook),
                 "-o",
                 str(page),
+                "--",
+                *args,
             ],
             check=True,
         )
-        return _parse_page(page.read_text(encoding="utf-8"), notebook)
+        return _parse_page(page.read_text(encoding="utf-8"))
+
+
+def export_dir(notebook: Path) -> Path:
+    """Where `save` writes the snapshot of `notebook`, and `load` reads it.
+
+    `__marimo__/export/<notebook name without .py>/`, next to the notebook.
+    """
+    notebook = notebook.resolve()
+    return notebook.parent / "__marimo__" / "export" / notebook.stem
 
 
 def save(snapshot: Snapshot, notebook: Path) -> None:
-    directory = _snapshot_dir(notebook)
-    (directory / "assets").mkdir(parents=True, exist_ok=True)
-    assets: dict[str, str] = {}
+    directory = export_dir(notebook)
+    # Assets may be read from the current `files/`: replace it at the end.
+    files = directory / "files.new"
+    if files.exists():
+        shutil.rmtree(files)
+    files.mkdir(parents=True)
 
-    def keep(asset: Asset) -> dict[str, str]:
-        target = directory / "assets" / asset.key
-        if not target.exists():
-            target.write_bytes(asset.read())
-        assets[asset.key] = asset.mimetype
-        return {"$asset": asset.key}
+    def keep(asset: Asset) -> str:
+        data = asset.read()
+        key = Asset.of(data, asset.mimetype).key
+        (files / key).write_bytes(data)
+        return FILE_PREFIX + key
 
-    def output(o: Output) -> Json:
-        for a in o.assets.values():
-            keep(a)
+    def formats(o: Output) -> dict[str, Json]:
+        renamed = {key: keep(asset) for key, asset in o.assets.items()}
+
+        def rename(m: re.Match[str]) -> str:
+            return renamed.get(m[1], m[0])
+
         return {
-            "formats": {
-                m: keep(d) if isinstance(d, Asset) else d for m, d in o.formats.items()
-            },
-            "needs_kernel": o.needs_kernel,
-            "stream": o.stream,
-            "assets": sorted(o.assets),
+            mimetype: keep(d)
+            if isinstance(d, Asset)
+            else _FILE_REF.sub(rename, d)
+            if isinstance(d, str)
+            else d
+            for mimetype, d in o.formats.items()
         }
 
-    data = {
-        "version": FORMAT_VERSION,
+    def output(o: Output) -> Json:
+        data = formats(o)
+        error = data.get(ERROR_MIMETYPE)
+        if isinstance(error, dict):
+            return {"type": "error", **error}
+        return {"type": "data", "data": data}
+
+    session = {
+        "version": "1",
+        "metadata": {"marimo_version": _marimo_version()},
         "cells": [
             {
                 "id": c.id,
-                "name": c.name,
-                "code": c.code,
+                "code_hash": _hash_code(c.code),
                 "outputs": [output(o) for o in c.outputs],
-                "console": [output(o) for o in c.console],
+                "console": [
+                    {"type": "stream", "name": o.stream, "text": text, "mimetype": m}
+                    for o in c.console
+                    for m, text in formats(o).items()
+                ],
             }
             for c in snapshot.cells
+            if not c.stale
         ],
-        "widget_models": {
-            i: {
-                "state": m.state,
-                "buffer_paths": m.buffer_paths,
-                "buffers": [keep(b) for b in m.buffers],
-                "module": keep(m.module) if isinstance(m.module, Asset) else m.module,
-            }
-            for i, m in snapshot.widget_models.items()
-        },
-        "assets": assets,
     }
-    (directory / f"{notebook.name}.json").write_text(json.dumps(data, indent=1))
+    models = []
+    for model_id, m in snapshot.widget_models.items():
+        esm_spec = None
+        if isinstance(m.module, Asset):
+            url = keep(m.module)
+            esm_spec = {"url": url, "hash": Path(url).stem}
+        elif m.module is not None:
+            esm_spec = {"url": m.module, "hash": m.module}
+        message = {
+            "method": "open",
+            "state": m.state,
+            "buffer_paths": m.buffer_paths,
+            "buffers": [base64.b64encode(b.read()).decode() for b in m.buffers],
+            "esm_spec": esm_spec,
+        }
+        models.append({"model_id": model_id, "message": message})
+    (directory / "session.json").write_text(json.dumps(session, indent=1))
+    (directory / "models.json").write_text(json.dumps(models))
+    if (directory / "files").exists():
+        shutil.rmtree(directory / "files")
+    files.rename(directory / "files")
 
 
 def load(notebook: Path) -> Snapshot:
-    directory = _snapshot_dir(notebook)
-    path = directory / f"{notebook.name}.json"
-    if not path.exists():
-        raise FileNotFoundError(f"No snapshot for {notebook}: call `run` and `save`")
-    data = json.loads(path.read_text())
-    assert data["version"] == FORMAT_VERSION, f"unsupported snapshot {path}"
-    assets = {
-        k: Asset(m, k, _path=directory / "assets" / k)
-        for k, m in data["assets"].items()
-    }
+    directory = export_dir(notebook)
+    if not (directory / "session.json").exists():
+        raise FileNotFoundError(f"No snapshot for {notebook} in {directory}")
+    session = json.loads((directory / "session.json").read_text())
+    models_path = directory / "models.json"
+    notifications = json.loads(models_path.read_text()) if models_path.exists() else []
 
-    def value(d: Json) -> Json:
-        if isinstance(d, dict) and set(d) == {"$asset"}:
-            return assets[d["$asset"]]
-        return d
-
-    def output(o: dict) -> Output:
-        return Output(
-            formats={m: value(d) for m, d in o["formats"].items()},
-            needs_kernel=o["needs_kernel"],
-            stream=o["stream"],
-            assets={k: assets[k] for k in o["assets"]},
-        )
+    def file(name: str) -> Asset:
+        path = directory / "files" / name
+        assert path.exists(), f"{path} is missing"
+        mimetype = mimetypes.guess_type(name)[0] or "application/octet-stream"
+        return Asset(mimetype, name, _path=path)
 
     saved: dict[str, list[dict]] = {}
-    for c in data["cells"]:
-        saved.setdefault(c["code"], []).append(c)
+    for c in session["cells"]:
+        saved.setdefault(c["code_hash"], []).append(c)
     current = _current_cells(notebook)
     defines = {i: d for i, (_, _, _, d, _) in current.items()}
     cells = []
     for cell_id, (name, code, config, defs, refs) in current.items():
-        match = saved.get(code, [None]).pop(0) if saved.get(code) else None
+        matches = saved.get(_hash_code(code))
+        match = matches.pop(0) if matches else None
         others = set().union(*(d for j, d in defines.items() if j != cell_id))
+        outputs, console = _session_outputs(match or {}, file)
         cells.append(
             Cell(
                 id=match["id"] if match else cell_id,
@@ -272,21 +309,12 @@ def load(notebook: Path) -> Snapshot:
                 defines=sorted(defs),
                 reads=sorted(refs & others),
                 stale=match is None,
-                outputs=[output(o) for o in match["outputs"]] if match else [],
-                console=[output(o) for o in match["console"]] if match else [],
+                outputs=outputs,
+                console=console,
             )
         )
-    models = {
-        i: WidgetModel(
-            state=m["state"],
-            references=_references(m["state"]),
-            buffer_paths=m["buffer_paths"],
-            buffers=[value(b) for b in m["buffers"]],
-            module=value(m["module"]),
-        )
-        for i, m in data["widget_models"].items()
-    }
     stale = any(c.stale for c in cells) or any(saved.values())
+    models = _widget_models(notifications, file)
     return Snapshot(stale=stale, cells=cells, widget_models=models)
 
 
@@ -315,15 +343,22 @@ def output_html(
         return ""
     if "text/html" in formats:
         body = str(formats["text/html"])
-    elif "application/vnd.marimo+error" in formats:
-        body = f"<pre class=error>{html.escape(json.dumps(formats['application/vnd.marimo+error']))}</pre>"
+    elif ERROR_MIMETYPE in formats:
+        error = formats[ERROR_MIMETYPE]
+        assert isinstance(error, dict)
+        message = html.escape(f"{error['ename']}: {error['evalue']}")
+        body = f'<pre class="error">{message}</pre>'
     elif image := next((d for m, d in formats.items() if m.startswith("image/")), None):
         src = store.add(image) if isinstance(image, Asset) else str(image)
         body = f'<img src="{html.escape(src)}">'
     else:
         body = f"<pre>{html.escape(str(next(iter(formats.values()), '')))}</pre>"
-    for key, asset in output.assets.items():
-        body = body.replace(ASSET_SCHEME + key, store.add(asset))
+
+    def url(m: re.Match[str]) -> str:
+        asset = output.assets.get(m[1])
+        return store.add(asset) if asset else m[0]
+
+    body = _FILE_REF.sub(url, body)
     if fallbacks:
         body = _insert_fallbacks(body, fallbacks, output, store)
     return body
@@ -410,10 +445,6 @@ class FolderStore:
         return f"{self.url.rstrip('/')}/{name}"
 
 
-def _snapshot_dir(notebook: Path) -> Path:
-    return notebook.resolve().parent / SNAPSHOT_DIR
-
-
 def _text(output: Output) -> str:
     return "".join(d for d in output.formats.values() if isinstance(d, str))
 
@@ -435,6 +466,18 @@ def _references(state: Json) -> list[str]:
     return refs
 
 
+def _hash_code(code: str) -> str:
+    from marimo._utils.code import hash_code
+
+    return hash_code(code)
+
+
+def _marimo_version() -> str:
+    import marimo
+
+    return marimo.__version__
+
+
 def _current_cells(
     notebook: Path,
 ) -> dict[str, tuple[str, str, Mapping[str, Json], set[str], set[str]]]:
@@ -452,99 +495,76 @@ def _current_cells(
     return cells
 
 
-def _mount_value(page: str, global_name: str, key: str) -> Json:
-    """The JSON literal frozen as `key` (or the value) of `window.<global_name>`."""
-    start = page.index(f'"{global_name}"')
-    if key:
-        start = page.index(f"{key}:", start) + len(key) + 1
-    start = page.index("Object.freeze(", start) + len("Object.freeze(")
-    while page[start] in " \n'":
-        start += 1
-    return json.JSONDecoder().raw_decode(page, start)[0]
-
-
-def _extract_assets(text: str, assets: dict[str, Asset]) -> str:
-    def replace(m: re.Match[str]) -> str:
-        asset = Asset.of(base64.b64decode(m[2]), m[1])
-        assets[asset.key] = asset
-        return ASSET_SCHEME + asset.key
-
-    return _DATA_URL.sub(replace, text)
-
-
 def _whole_asset(data: str) -> Asset | None:
     m = _DATA_URL.fullmatch(data)
     return Asset.of(base64.b64decode(m[2]), m[1]) if m else None
 
 
 def _output(
-    formats: Mapping[str, Json], stream: Literal["stdout", "stderr"] | None
+    formats: Mapping[str, Json],
+    stream: Literal["stdout", "stderr"] | None,
+    file: Callable[[str], Asset],
 ) -> Output:
+    """An output whose `data:` URLs and `./@file/` links become assets."""
     assets: dict[str, Asset] = {}
+
+    def extract(m: re.Match[str]) -> str:
+        asset = Asset.of(base64.b64decode(m[2]), m[1])
+        assets[asset.key] = asset
+        return FILE_PREFIX + asset.key
+
     converted: dict[str, OutputData] = {}
     for mimetype, data in formats.items():
-        if isinstance(data, str) and (asset := _whole_asset(data)):
-            converted[mimetype] = asset
-        elif isinstance(data, str):
-            converted[mimetype] = _extract_assets(data, assets)
-        else:
+        if not isinstance(data, str):
             converted[mimetype] = data
+        elif asset := _whole_asset(data):
+            converted[mimetype] = asset
+        elif (m := _FILE_REF.fullmatch(data)) and not mimetype.startswith("text/"):
+            converted[mimetype] = file(m[1])
+        else:
+            text = _DATA_URL.sub(extract, data)
+            for name in _FILE_REF.findall(text):
+                if name not in assets:
+                    assets[name] = file(name)
+            converted[mimetype] = text
     text = "".join(d for d in converted.values() if isinstance(d, str))
     return Output(converted, bool(_KERNEL_TAGS.search(text)), stream, assets)
 
 
-def _parse_page(page: str, notebook: Path) -> Snapshot:
-    mount = _mount_value(page, "__MARIMO_MOUNT_CONFIG__", "")
-    assert isinstance(mount, dict)
-    session, code_cells = mount["session"], mount["notebook"]["cells"]
-    files: dict[str, str] = {}
-    notifications: list[dict] = []
-    if "__MARIMO_STATIC__" in page:
-        files = _mount_value(page, "__MARIMO_STATIC__", "files")  # type: ignore[assignment]
-        if "modelNotifications" in page:
-            notifications = _mount_value(
-                page, "__MARIMO_STATIC__", "modelNotifications"
-            )  # type: ignore[assignment]
-
-    outputs = {c["id"]: c for c in session["cells"]}
-    cells = []
-    for c in code_cells:
-        saved = outputs.get(c["id"], {"outputs": [], "console": []})
-        cells.append(
-            Cell(
-                id=c["id"],
-                name=c["name"] or "_",
-                code=c["code"] or "",
-                config=c["config"],
-                defines=[],
-                reads=[],
-                stale=False,
-                outputs=[
-                    _output(o["data"], None)
-                    if o["type"] == "data"
-                    else _output({"application/vnd.marimo+error": o}, None)
-                    for o in saved["outputs"]
-                ],
-                console=[
-                    _output(
-                        {
-                            o.get("mimetype") or "text/plain": o.get(
-                                "text", o.get("data")
-                            )
-                        },
-                        o["name"] if o["name"] in ("stdout", "stderr") else None,
-                    )
-                    for o in saved["console"]
-                ],
-            )
+def _session_outputs(
+    cell: Mapping[str, Json], file: Callable[[str], Asset]
+) -> tuple[list[Output], list[Output]]:
+    """A session cell's outputs and console, in marimo's session schema."""
+    outputs = [
+        _output(o["data"], None, file)
+        if o["type"] == "data"
+        else _output(
+            {ERROR_MIMETYPE: {k: o[k] for k in ("ename", "evalue", "traceback")}},
+            None,
+            file,
         )
+        for o in cell.get("outputs", [])  # type: ignore[union-attr]
+    ]
+    console = [
+        _output(
+            {o.get("mimetype") or "text/plain": o.get("text", o.get("data"))},
+            o["name"] if o.get("name") in ("stdout", "stderr") else None,
+            file,
+        )
+        for o in cell.get("console", [])  # type: ignore[union-attr]
+    ]
+    return outputs, console
 
-    def file(url: str) -> Asset | URL:
-        key = url.removeprefix(".").removeprefix("/")
-        data = files.get(url) or files.get("./" + key) or files.get("/" + key)
-        if data is None and url.startswith("data:"):
-            data = url
-        return (_whole_asset(data) if data else None) or url
+
+def _widget_models(
+    notifications: list[dict], file: Callable[[str], Asset]
+) -> dict[str, WidgetModel]:
+    """Widget models from marimo's model lifecycle messages, in order."""
+
+    def module(url: str) -> Asset | URL:
+        if url.startswith(FILE_PREFIX):
+            return file(url.removeprefix(FILE_PREFIX))
+        return _whole_asset(url) or url
 
     models: dict[str, WidgetModel] = {}
     for n in notifications:
@@ -559,7 +579,7 @@ def _parse_page(page: str, notebook: Path) -> Snapshot:
                     Asset.of(base64.b64decode(b), "application/octet-stream")
                     for b in message["buffers"]
                 ],
-                module=file(esm["url"]) if esm else None,
+                module=module(esm["url"]) if esm else None,
             )
         elif message["method"] == "update" and n["model_id"] in models:
             m = models[n["model_id"]]
@@ -567,6 +587,56 @@ def _parse_page(page: str, notebook: Path) -> Snapshot:
             models[n["model_id"]] = WidgetModel(
                 state, _references(state), m.buffer_paths, m.buffers, m.module
             )
+    return models
+
+
+def _mount_value(page: str, global_name: str, key: str) -> Json:
+    """The JSON literal frozen as `key` (or the value) of `window.<global_name>`."""
+    start = page.index(f'"{global_name}"')
+    if key:
+        start = page.index(f"{key}:", start) + len(key) + 1
+    start = page.index("Object.freeze(", start) + len("Object.freeze(")
+    while page[start] in " \n'":
+        start += 1
+    return json.JSONDecoder().raw_decode(page, start)[0]
+
+
+def _parse_page(page: str) -> Snapshot:
+    mount = _mount_value(page, "__MARIMO_MOUNT_CONFIG__", "")
+    assert isinstance(mount, dict)
+    session, code_cells = mount["session"], mount["notebook"]["cells"]
+    files: dict[str, str] = {}
+    notifications: list[dict] = []
+    if "__MARIMO_STATIC__" in page:
+        files = _mount_value(page, "__MARIMO_STATIC__", "files")  # type: ignore[assignment]
+        if "modelNotifications" in page:
+            notifications = _mount_value(
+                page, "__MARIMO_STATIC__", "modelNotifications"
+            )  # type: ignore[assignment]
+
+    def file(name: str) -> Asset:
+        asset = _whole_asset(files.get(FILE_PREFIX + name, ""))
+        assert asset is not None, f"{name} is not inlined in the page"
+        return asset
+
+    by_id = {c["id"]: c for c in session["cells"]}
+    cells = []
+    for c in code_cells:
+        outputs, console = _session_outputs(by_id.get(c["id"], {}), file)
+        cells.append(
+            Cell(
+                id=c["id"],
+                name=c["name"] or "_",
+                code=c["code"] or "",
+                config=c["config"],
+                defines=[],
+                reads=[],
+                stale=False,
+                outputs=outputs,
+                console=console,
+            )
+        )
+    models = _widget_models(notifications, file)
     return Snapshot(stale=False, cells=cells, widget_models=models)
 
 
