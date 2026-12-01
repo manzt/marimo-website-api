@@ -47,6 +47,7 @@ from marimo_website_api.api import (
 
 FILE_PREFIX = "./@file/"
 ERROR_MIMETYPE = "application/vnd.marimo+error"
+MIMEBUNDLE_MIMETYPE = "application/vnd.marimo+mimebundle"
 
 BUNDLE_URL: URL | None = None
 """The elements bundle release this version downloads, as a `.tar.gz`."""
@@ -339,10 +340,35 @@ def output_html(
     fallbacks: Mapping[str, ElementFallback] | None = None,
 ) -> HTML:
     formats = {m: d for m, d in output.formats.items() if d != ""}
+    if isinstance(bundle := formats.pop(MIMEBUNDLE_MIMETYPE, None), str):
+        formats |= {m: d for m, d in json.loads(bundle).items() if m != "__metadata__"}
     if not formats:
         return ""
+    vega = next((m for m in formats if m.startswith("application/vnd.vegalite")), None)
     if "text/html" in formats:
         body = str(formats["text/html"])
+    elif "text/markdown" in formats:
+        # marimo stores markdown already rendered to HTML.
+        body = str(formats["text/markdown"])
+    elif vega is not None:
+        spec = formats[vega]
+        spec = json.loads(spec) if isinstance(spec, str) else spec
+        attributes = {
+            "initial-value": {},
+            "label": None,
+            "spec": spec,
+            "chart-selection": False,
+            "field-selection": False,
+            "embed-options": {},
+        }
+        body = (
+            "<marimo-vega"
+            + "".join(
+                f' data-{k}="{html.escape(json.dumps(v))}"'
+                for k, v in attributes.items()
+            )
+            + "></marimo-vega>"
+        )
     elif ERROR_MIMETYPE in formats:
         error = formats[ERROR_MIMETYPE]
         assert isinstance(error, dict)
