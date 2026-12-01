@@ -3,8 +3,8 @@ The abstract API I use to generate my website from marimo notebooks.
 <img width="3288" height="1662" alt="image" src="https://github.com/user-attachments/assets/d19f15db-d495-48f7-8ae7-daa67d7c02ff" />
 
 
-API: `./src/marimo_website_api/api.py`
-Implementation: `./src/marimo_website_api/adapter.py`
+- API: `./src/marimo_website_api/api.py`
+- Implementation: `./src/marimo_website_api/adapter.py`
 
 
 # Context
