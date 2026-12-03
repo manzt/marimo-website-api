@@ -11,7 +11,8 @@ also come from elsewhere, such as a session running on a remote server,
 as long as it is written in this layout.
 
 Not available from released marimo: `CapturePolicy` (extra formats, sizes,
-values need code in the kernel) and `custom_renderers`.
+values need code in the kernel), `custom_renderers` and
+`MarimoElement.needs_kernel` (always `False`: handlers are not exported).
 """
 
 from __future__ import annotations
@@ -119,6 +120,9 @@ class Element:
     tag: str
     attributes: Mapping[str, str]
     children: Sequence[Node] = ()
+    # Not implemented: released marimo does not export which elements have
+    # Python handlers, so no element is said to need a kernel.
+    needs_kernel: bool = False
 
 
 Node = HTML | Element

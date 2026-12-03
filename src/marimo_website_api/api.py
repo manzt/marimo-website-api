@@ -175,6 +175,20 @@ class MarimoElement(Protocol):
     children: Sequence[Node]
     """What is between its start and end tags."""
 
+    needs_kernel: bool
+    """Whether using the element runs Python besides the cells that read it.
+
+    `True` when, at the end of the run, the element has a Python handler:
+    `on_change` or `on_click` for a `mo.ui` element; for an anywidget, a
+    trait observer (`observe`, `@observe`) or a custom message handler,
+    other than those marimo itself registers. On a static page that
+    handler never runs, so a page can say the element will not respond.
+    Cells that read the element are `NotebookSnapshot.cells_affected_by`.
+
+    Only the kernel knows the handlers: a snapshot must record this during
+    the run. False positives, such as a handler that does nothing, are fine.
+    """
+
 
 Node = HTML | MarimoElement
 """A piece of an output: raw HTML, whose tags may be unbalanced, or an element."""
