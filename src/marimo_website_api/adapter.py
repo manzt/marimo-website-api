@@ -39,7 +39,6 @@ from marimo_website_api.api import (
     URL,
     AssetStore,
     CapturePolicy,
-    ElementFallback,
     Json,
     MimeType,
     OutputData,
@@ -119,6 +118,10 @@ class WidgetModel:
 class Element:
     tag: str
     attributes: Mapping[str, str]
+    children: Sequence[Node] = ()
+
+
+Node = HTML | Element
 
 
 @dataclass(frozen=True)
@@ -334,17 +337,12 @@ def widget_models_used_by(
     return used
 
 
-def output_html(
-    output: Output,
-    store: AssetStore,
-    fallbacks: Mapping[str, ElementFallback] | None = None,
-    replacements: Mapping[str, ElementFallback] | None = None,
-) -> HTML:
+def output_nodes(output: Output, store: AssetStore) -> list[Node]:
     formats = {m: d for m, d in output.formats.items() if d != ""}
     if isinstance(bundle := formats.pop(MIMEBUNDLE_MIMETYPE, None), str):
         formats |= {m: d for m, d in json.loads(bundle).items() if m != "__metadata__"}
     if not formats:
-        return ""
+        return []
     vega = next((m for m in formats if m.startswith("application/vnd.vegalite")), None)
     if "text/html" in formats:
         body = str(formats["text/html"])
@@ -385,10 +383,7 @@ def output_html(
         asset = output.assets.get(m[1])
         return store.add(asset) if asset else m[0]
 
-    body = _FILE_REF.sub(url, body)
-    if fallbacks or replacements:
-        body = _insert_fallbacks(body, fallbacks or {}, replacements or {}, output, store)
-    return body
+    return _nodes(_FILE_REF.sub(url, body))
 
 
 def widget_models_html(
@@ -667,67 +662,65 @@ def _parse_page(page: str) -> Snapshot:
     return Snapshot(stale=False, cells=cells, widget_models=models)
 
 
-class _FallbackInserter(HTMLParser):
-    def __init__(self, fallbacks, replacements, output, store) -> None:
+class _NodeParser(HTMLParser):
+    """Raw HTML, with `marimo-*` elements parsed into `Element`s."""
+
+    def __init__(self) -> None:
         super().__init__(convert_charrefs=False)
-        self.fallbacks, self.replacements = fallbacks, replacements
-        self.output, self.store = output, store
-        self.parts: list[str] = []
-        # The replaced element being skipped, and how deep it is nested in itself.
-        self.skipped: str | None = None
-        self.depth = 0
+        # Open marimo elements, outermost first; the root has no tag.
+        self.stack: list[tuple[str, dict[str, str], list[Node]]] = [("", {}, [])]
 
-    def _fallback(self, fallback, tag, attrs) -> str:
-        element = Element(tag, {k: v or "" for k, v in attrs})
-        return fallback.fallback_html(element, self.output, self.store) or ""
+    def _add(self, node: Node) -> None:
+        children = self.stack[-1][2]
+        if isinstance(node, str) and children and isinstance(children[-1], str):
+            children[-1] += node
+        else:
+            children.append(node)
 
-    def _emit(self, text: str) -> None:
-        if self.skipped is None:
-            self.parts.append(text)
+    def _close(self) -> None:
+        tag, attributes, children = self.stack.pop()
+        self._add(Element(tag, attributes, children))
 
     def handle_starttag(self, tag, attrs):
-        if self.skipped is not None:
-            self.depth += tag == self.skipped
-        elif replacement := self.replacements.get(tag):
-            self.parts.append(self._fallback(replacement, tag, attrs))
-            self.skipped, self.depth = tag, 1
+        if tag.startswith("marimo-"):
+            self.stack.append((tag, {k: v or "" for k, v in attrs}, []))
         else:
-            self.parts.append(self.get_starttag_text() or "")
-            if fallback := self.fallbacks.get(tag):
-                self.parts.append(self._fallback(fallback, tag, attrs))
+            self._add(self.get_starttag_text() or "")
 
     def handle_startendtag(self, tag, attrs):
-        if self.skipped is None and (replacement := self.replacements.get(tag)):
-            self.parts.append(self._fallback(replacement, tag, attrs))
+        if tag.startswith("marimo-"):
+            self._add(Element(tag, {k: v or "" for k, v in attrs}))
         else:
-            self._emit(self.get_starttag_text() or "")
+            self._add(self.get_starttag_text() or "")
 
     def handle_endtag(self, tag):
-        if self.skipped is None:
-            self.parts.append(f"</{tag}>")
-        elif tag == self.skipped:
-            self.depth -= 1
-            if self.depth == 0:
-                self.skipped = None
+        if any(t == tag for t, _, _ in self.stack[1:]):
+            while self.stack[-1][0] != tag:
+                self._close()
+            self._close()
+        elif not tag.startswith("marimo-"):
+            self._add(f"</{tag}>")
 
     def handle_data(self, data):
-        self._emit(data)
+        self._add(data)
 
     def handle_entityref(self, name):
-        self._emit(f"&{name};")
+        self._add(f"&{name};")
 
     def handle_charref(self, name):
-        self._emit(f"&#{name};")
+        self._add(f"&#{name};")
 
     def handle_comment(self, data):
-        self._emit(f"<!--{data}-->")
+        self._add(f"<!--{data}-->")
 
     def handle_decl(self, decl):
-        self._emit(f"<!{decl}>")
+        self._add(f"<!{decl}>")
 
 
-def _insert_fallbacks(body, fallbacks, replacements, output, store) -> HTML:
-    parser = _FallbackInserter(fallbacks, replacements, output, store)
+def _nodes(body: HTML) -> list[Node]:
+    parser = _NodeParser()
     parser.feed(body)
     parser.close()
-    return "".join(parser.parts)
+    while len(parser.stack) > 1:
+        parser._close()
+    return parser.stack[0][2]

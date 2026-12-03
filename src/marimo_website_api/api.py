@@ -2,7 +2,7 @@
 
 Not marimo's implementation: the signatures both sides agree on. Core
 provides the module-level functions. User code provides `AssetStore`,
-`CapturePolicy` and `ElementFallback`, and the ES modules `OutputModule` and
+`CapturePolicy`, and the ES modules `OutputModule` and
 `PageModule`; core calls them. A site builder, Studio, a Typst template and a
 test suite all sit on the user side.
 """
@@ -63,7 +63,7 @@ class CellOutput(Protocol):
     """Assets that textual formats refer to, by key.
 
     A format such as `text/html` refers to an asset as the URL
-    `./@file/<key>`, as marimo's virtual files are; `output_html` replaces
+    `./@file/<key>`, as marimo's virtual files are; `output_nodes` replaces
     it with the asset's URL in the store. A format whose whole data is an asset (an `image/png` output)
     holds the asset itself instead.
     """
@@ -170,7 +170,14 @@ class MarimoElement(Protocol):
     """The tag name, e.g. `marimo-table`."""
 
     attributes: Mapping[str, str]
-    """The element's attributes, as written in the HTML."""
+    """The element's attributes, unescaped."""
+
+    children: Sequence[Node]
+    """What is between its start and end tags."""
+
+
+Node = HTML | MarimoElement
+"""A piece of an output: raw HTML, whose tags may be unbalanced, or an element."""
 
 
 class FigureSize(Protocol):
@@ -224,22 +231,14 @@ def widget_models_used_by(
     """
 
 
-def output_html(
-    output: CellOutput,
-    store: AssetStore,
-    fallbacks: Mapping[str, ElementFallback] | None = None,
-    replacements: Mapping[str, ElementFallback] | None = None,
-) -> HTML:
-    """HTML for `output`, with each asset replaced by its URL in `store`.
+def output_nodes(output: CellOutput, store: AssetStore) -> Sequence[Node]:
+    """`output` as HTML, with its `marimo-*` elements parsed out.
 
-    For each `marimo-*` element whose tag is in `fallbacks`, the fallback's
-    HTML is placed inside it: visible until the element upgrades, and forever
-    without JavaScript. `None` uses core's default fallbacks.
-
-    Each element whose tag is in `replacements` is replaced, content
-    included, by the fallback's HTML: it never upgrades. For elements that
-    are only useful with a kernel, such as a `marimo-table` shown as a plain
-    `<table>`.
+    Assets are replaced by their URL in `store`, and formats marimo turns
+    into elements (markdown, vega-lite, images) arrive as it displays them.
+    What the page does with each element (keep it, add attributes, replace
+    it with static HTML) is up to the caller. Joining the HTML and each
+    element as its start tag, children and end tag gives the output back.
     """
 
 
@@ -314,19 +313,8 @@ class CapturePolicy(Protocol):
     ) -> Literal["keep", "drop", "error"]:
         """What to do with an output that `needs_kernel`.
 
-        `keep` saves it for a fallback to replace, `drop` leaves it out,
+        `keep` saves it for the page to replace, `drop` leaves it out,
         `error` stops the run.
-        """
-
-
-class ElementFallback(Protocol):
-    def fallback_html(
-        self, element: MarimoElement, output: CellOutput, store: AssetStore
-    ) -> HTML | None:
-        """HTML shown in place of `element` until it upgrades.
-
-        May use any of `output`'s formats, e.g. a PNG saved by the policy.
-        `None` shows nothing.
         """
 
 
