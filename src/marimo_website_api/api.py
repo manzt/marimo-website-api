@@ -228,12 +228,18 @@ def output_html(
     output: CellOutput,
     store: AssetStore,
     fallbacks: Mapping[str, ElementFallback] | None = None,
+    replacements: Mapping[str, ElementFallback] | None = None,
 ) -> HTML:
     """HTML for `output`, with each asset replaced by its URL in `store`.
 
     For each `marimo-*` element whose tag is in `fallbacks`, the fallback's
     HTML is placed inside it: visible until the element upgrades, and forever
     without JavaScript. `None` uses core's default fallbacks.
+
+    Each element whose tag is in `replacements` is replaced, content
+    included, by the fallback's HTML: it never upgrades. For elements that
+    are only useful with a kernel, such as a `marimo-table` shown as a plain
+    `<table>`.
     """
 
 

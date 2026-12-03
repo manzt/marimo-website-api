@@ -338,6 +338,7 @@ def output_html(
     output: Output,
     store: AssetStore,
     fallbacks: Mapping[str, ElementFallback] | None = None,
+    replacements: Mapping[str, ElementFallback] | None = None,
 ) -> HTML:
     formats = {m: d for m, d in output.formats.items() if d != ""}
     if isinstance(bundle := formats.pop(MIMEBUNDLE_MIMETYPE, None), str):
@@ -385,8 +386,8 @@ def output_html(
         return store.add(asset) if asset else m[0]
 
     body = _FILE_REF.sub(url, body)
-    if fallbacks:
-        body = _insert_fallbacks(body, fallbacks, output, store)
+    if fallbacks or replacements:
+        body = _insert_fallbacks(body, fallbacks or {}, replacements or {}, output, store)
     return body
 
 
@@ -667,43 +668,66 @@ def _parse_page(page: str) -> Snapshot:
 
 
 class _FallbackInserter(HTMLParser):
-    def __init__(self, fallbacks, output, store) -> None:
+    def __init__(self, fallbacks, replacements, output, store) -> None:
         super().__init__(convert_charrefs=False)
-        self.fallbacks, self.output, self.store = fallbacks, output, store
+        self.fallbacks, self.replacements = fallbacks, replacements
+        self.output, self.store = output, store
         self.parts: list[str] = []
+        # The replaced element being skipped, and how deep it is nested in itself.
+        self.skipped: str | None = None
+        self.depth = 0
+
+    def _fallback(self, fallback, tag, attrs) -> str:
+        element = Element(tag, {k: v or "" for k, v in attrs})
+        return fallback.fallback_html(element, self.output, self.store) or ""
+
+    def _emit(self, text: str) -> None:
+        if self.skipped is None:
+            self.parts.append(text)
 
     def handle_starttag(self, tag, attrs):
-        self.parts.append(self.get_starttag_text() or "")
-        if fallback := self.fallbacks.get(tag):
-            element = Element(tag, {k: v or "" for k, v in attrs})
-            self.parts.append(
-                fallback.fallback_html(element, self.output, self.store) or ""
-            )
+        if self.skipped is not None:
+            self.depth += tag == self.skipped
+        elif replacement := self.replacements.get(tag):
+            self.parts.append(self._fallback(replacement, tag, attrs))
+            self.skipped, self.depth = tag, 1
+        else:
+            self.parts.append(self.get_starttag_text() or "")
+            if fallback := self.fallbacks.get(tag):
+                self.parts.append(self._fallback(fallback, tag, attrs))
 
     def handle_startendtag(self, tag, attrs):
-        self.parts.append(self.get_starttag_text() or "")
+        if self.skipped is None and (replacement := self.replacements.get(tag)):
+            self.parts.append(self._fallback(replacement, tag, attrs))
+        else:
+            self._emit(self.get_starttag_text() or "")
 
     def handle_endtag(self, tag):
-        self.parts.append(f"</{tag}>")
+        if self.skipped is None:
+            self.parts.append(f"</{tag}>")
+        elif tag == self.skipped:
+            self.depth -= 1
+            if self.depth == 0:
+                self.skipped = None
 
     def handle_data(self, data):
-        self.parts.append(data)
+        self._emit(data)
 
     def handle_entityref(self, name):
-        self.parts.append(f"&{name};")
+        self._emit(f"&{name};")
 
     def handle_charref(self, name):
-        self.parts.append(f"&#{name};")
+        self._emit(f"&#{name};")
 
     def handle_comment(self, data):
-        self.parts.append(f"<!--{data}-->")
+        self._emit(f"<!--{data}-->")
 
     def handle_decl(self, decl):
-        self.parts.append(f"<!{decl}>")
+        self._emit(f"<!{decl}>")
 
 
-def _insert_fallbacks(body, fallbacks, output, store) -> HTML:
-    parser = _FallbackInserter(fallbacks, output, store)
+def _insert_fallbacks(body, fallbacks, replacements, output, store) -> HTML:
+    parser = _FallbackInserter(fallbacks, replacements, output, store)
     parser.feed(body)
     parser.close()
     return "".join(parser.parts)
