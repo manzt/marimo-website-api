@@ -5,6 +5,9 @@ description = "Proposed interface between marimo and tools that build pages from
 requires-python = ">=3.10"
 dependencies = []
 
+[project.optional-dependencies]
+recording = ["marimo-export==0.3.0"]
+
 [build-system]
 requires = ["uv_build>=0.8,<0.10"]
 build-backend = "uv_build"

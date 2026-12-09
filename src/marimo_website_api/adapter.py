@@ -39,6 +39,7 @@ from marimo_website_api.api import (
     HTML,
     URL,
     AssetStore,
+    CapturedAsset,
     CapturePolicy,
     Json,
     MimeType,
@@ -75,6 +76,8 @@ class Asset:
 
     @staticmethod
     def of(data: bytes, mimetype: MimeType) -> Asset:
+        if mimetype == "application/javascript":
+            mimetype = "text/javascript"
         ext = mimetypes.guess_extension(mimetype) or ".bin"
         return Asset(mimetype, hashlib.sha256(data).hexdigest()[:32] + ext, data)
 
@@ -108,7 +111,7 @@ class Cell:
 
 @dataclass(frozen=True)
 class WidgetModel:
-    state: Json
+    state: dict[str, Json]
     references: Sequence[str]
     buffer_paths: Sequence[Sequence[str | int]]
     buffers: Sequence[Asset]
@@ -457,7 +460,9 @@ class FolderStore:
     root: Path
     url: URL
 
-    def add(self, asset: Asset) -> URL:
+    def add(self, asset: Asset | CapturedAsset) -> URL:
+        if not isinstance(asset, Asset):
+            asset = Asset.of(asset.read(), asset.mimetype)
         key = asset.key
         target = self.root / key
         if not target.exists():
@@ -609,7 +614,7 @@ def _widget_models(
             )
         elif message["method"] == "update" and n["model_id"] in models:
             m = models[n["model_id"]]
-            state = {**m.state, **message["state"]}  # type: ignore[dict-item]
+            state = {**m.state, **message["state"]}
             models[n["model_id"]] = WidgetModel(
                 state, _references(state), m.buffer_paths, m.buffers, m.module
             )
