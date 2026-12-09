@@ -1,0 +1,14 @@
+[project]
+name = "recorded-article-example"
+version = "0.0.0"
+requires-python = ">=3.11,<3.15"
+dependencies = [
+    "marimo-website-api[recording]",
+    "marimo==0.26.0",
+    "anywidget>=0.11",
+    "matplotlib",
+    "traitlets",
+]
+
+[tool.uv.sources]
+marimo-website-api = { path = "../.." }

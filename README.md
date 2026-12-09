@@ -1,5 +1,7 @@
 The abstract API I use to generate my website from marimo notebooks.
 
+[Publish one notebook as an HTML-only page and an interactive widget page](examples/recorded_article/README.md) with `marimo-export`.
+
 <img width="3288" height="1662" alt="image" src="https://github.com/user-attachments/assets/d19f15db-d495-48f7-8ae7-daa67d7c02ff" />
 
 

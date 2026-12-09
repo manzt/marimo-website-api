@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Growing squares · $title</title>
+  <style>
+    :root { color-scheme: light; color: #20352d; background: #faf9f5; }
+    body { max-width: 38rem; margin: 0 auto; padding: 2rem 1.4rem; font: 1.1rem/1.45 Georgia, serif; }
+    nav { display: flex; gap: 1.25rem; border-bottom: 1px solid #c8d1c7; padding-bottom: .8rem; }
+    nav, button, label, figcaption, output { font-family: system-ui, sans-serif; }
+    a { color: #255b4b; text-underline-offset: .22em; }
+    nav a { font-size: .9rem; text-decoration: none; }
+    nav [aria-current] { font-weight: 700; text-decoration: underline; }
+    h1 { font-weight: 500; line-height: 1.05; font-size: clamp(2.5rem, 7vw, 4rem); margin: 1.5rem 0 .7rem; }
+    figure { margin: 1.25rem 0; }
+    figure img, canvas { display: block; width: min(100%, 20rem); height: auto; }
+    figcaption, output { font-size: 1.35rem; font-variant-numeric: tabular-nums; }
+    figcaption, figure p { margin: .8rem 0; }
+    input { accent-color: #29584e; vertical-align: middle; }
+    button { margin-left: .6rem; padding: .35rem 1rem; background: #29584e; border: 0; border-radius: .25rem; color: white; cursor: pointer; }
+    pre { font-size: .82rem; }
+  </style>
+</head>
+<body>
+  <nav aria-label="Article version"><a href="index.html"$static_current>HTML only</a><a href="interactive.html"$interactive_current>Interactive widget</a></nav>
+  <main>$article</main>
+  $scripts
+</body>
+</html>

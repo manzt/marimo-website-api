@@ -1,0 +1,6 @@
+widgets: true
+include_code: true
+reads:
+  squares: { variable: squares, accept: [application/json] }
+  chart: { variable: fig, accept: [image/svg+xml], size: { width: 320 } }
+  printable: { variable: fig, accept: [application/pdf], size: { width: 320 } }
